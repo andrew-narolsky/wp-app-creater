@@ -39,9 +39,11 @@ async def create_app_password(page: Page, url: str) -> str | None:
         await page.goto(profile_url, timeout=TIMEOUT_MS)
 
         name_input = page.locator("#new_application_password_name")
-        await name_input.wait_for(timeout=TIMEOUT_MS)
-        await name_input.fill(APP_NAME)
+        if not await name_input.is_visible():
+            print(f"  [SKIP] App Passwords not supported (WP < 5.6 or feature disabled): {url}")
+            return None
 
+        await name_input.fill(APP_NAME)
         await page.click("#do_new_application_password")
 
         password_el = page.locator("#new-application-password-value")
