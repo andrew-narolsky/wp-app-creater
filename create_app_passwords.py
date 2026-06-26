@@ -33,15 +33,16 @@ async def login(page: Page, url: str, username: str, password: str) -> bool:
         return False
 
 
-async def create_app_password(page: Page, url: str) -> str | None:
+async def create_app_password(page: Page, url: str) -> tuple[str | None, bool]:
+    """Returns (password, is_unsupported). is_unsupported=True when WP < 5.6."""
     profile_url = url.rstrip("/") + "/wp-admin/profile.php"
     try:
         await page.goto(profile_url, timeout=TIMEOUT_MS)
 
         name_input = page.locator("#new_application_password_name")
         if not await name_input.is_visible():
-            print(f"  [SKIP] App Passwords not supported (WP < 5.6 or feature disabled): {url}")
-            return None
+            print(f"  [OLD]  App Passwords not supported (WP < 5.6 or feature disabled): {url}")
+            return None, True
 
         await name_input.fill(APP_NAME)
         await page.click("#do_new_application_password")
@@ -49,14 +50,14 @@ async def create_app_password(page: Page, url: str) -> str | None:
         password_el = page.locator("#new-application-password-value")
         await password_el.wait_for(timeout=TIMEOUT_MS)
         generated = await password_el.input_value()
-        return generated.strip()
+        return generated.strip(), False
 
     except PWTimeout:
         print(f"  [FAIL] App Password form timeout: {url}")
-        return None
+        return None, False
     except Exception as e:
         print(f"  [FAIL] App Password error: {url} — {e}")
-        return None
+        return None, False
 
 
 async def process_site(browser, row: dict) -> None:
@@ -68,6 +69,10 @@ async def process_site(browser, row: dict) -> None:
         print(f"  [SKIP] {url} — app_password already set")
         return
 
+    if row.get("wp_old_version", "").strip():
+        print(f"  [SKIP] {url} — marked as WP < 5.6")
+        return
+
     print(f"Processing: {url}")
 
     context = await browser.new_context()
@@ -77,8 +82,10 @@ async def process_site(browser, row: dict) -> None:
         if not await login(page, url, username, password):
             return
 
-        app_password = await create_app_password(page, url)
-        if app_password:
+        app_password, is_unsupported = await create_app_password(page, url)
+        if is_unsupported:
+            row["wp_old_version"] = "yes"
+        elif app_password:
             row["app_password"] = app_password
             print(f"  [OK]   {url} → {app_password}")
     finally:
@@ -108,7 +115,12 @@ async def main():
         for row in sites:
             row.setdefault("app_password", "")
 
-    pending = [r for r in sites if not r.get("app_password", "").strip()]
+    if "wp_old_version" not in fieldnames:
+        fieldnames = list(fieldnames) + ["wp_old_version"]
+        for row in sites:
+            row.setdefault("wp_old_version", "")
+
+    pending = [r for r in sites if not r.get("app_password", "").strip() and not r.get("wp_old_version", "").strip()]
     print(f"Found {len(sites)} site(s), {len(pending)} to process.\n")
 
     if not pending:
@@ -124,7 +136,8 @@ async def main():
     save_csv(sites_path, sites, fieldnames)
 
     ok = sum(1 for r in sites if r.get("app_password", "").strip())
-    print(f"\nDone. {ok}/{len(sites)} sites have app_password.")
+    old = sum(1 for r in sites if r.get("wp_old_version", "").strip())
+    print(f"\nDone. {ok}/{len(sites)} sites have app_password, {old} marked as WP < 5.6.")
     print(f"Updated: {sites_path.resolve()}")
 
 
